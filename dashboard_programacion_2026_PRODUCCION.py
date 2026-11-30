@@ -1026,12 +1026,12 @@ def mostrar_resumen_detallado(df_filtrado, protocolo_seleccionado, seccion='tab1
 
 def solo_por_ejecutar(df, protocolo_seleccionado, estados_fuera):
     """Evaluaciones que componen 'Quedan por ejecutar': saca las realizadas del programa y las
-    justificadas por IPHO, con el mismo criterio de esos indicadores para que siempre calcen."""
+    justificadas por el Anexo 14, con el mismo criterio de esos indicadores para que siempre calcen."""
     if 'Estado Cualitativa' not in df.columns:
         return df
     estado = (df['Estado Cualitativa'].where(df['tipo'] == 'Cualitativa', df['Estado Cuantitativa'])
               .fillna('').astype(str))
-    cerrada = (estado.str.startswith('Realizada') & ~estado.isin(estados_fuera)) | estado.str.endswith('(IPHO)')
+    cerrada = (estado.str.startswith('Realizada') & ~estado.isin(estados_fuera)) | estado.str.startswith('No aplica - ')
     if protocolo_seleccionado != 'Todos' and es_protocolo_plaguicidas(protocolo_seleccionado):
         # Plaguicidas es un informe único por CT: con algo cerrado, el CT sale completo
         id_col = 'Identificador único (ID) centro de trabajo (CT)'
@@ -1490,11 +1490,18 @@ try:
             rc_prog_t1 = int(mask_real_c.sum())
             rq_prog_t1 = int(mask_real_q.sum())
 
-            # ── Justificadas por IPHO: ausencia o CT cerrado declaran que la evaluación
-            # ya no se hará, así que no son trabajo pendiente ('No aplica - … (IPHO)').
-            mask_ipho_c = df_cuali['Estado Cualitativa'].str.endswith('(IPHO)', na=False)
-            mask_ipho_q = df_cuanti['Estado Cuantitativa'].str.endswith('(IPHO)', na=False)
-            ipho_c, ipho_q = int(mask_ipho_c.sum()), int(mask_ipho_q.sum())
+            # ── Justificadas (Anexo 14, Tabla N°1): la evaluación programada ya no se ejecuta y la
+            # desviación queda justificada, así que no es trabajo pendiente. Son todos los
+            # 'No aplica - …': empresa / CT no vigente (códigos 3 y 5, maestro), IPHO de ausencia
+            # o CT caduco ('… (IPHO)') y cualitativa de sílice con ausencia ('… (cualitativa)', código 4).
+            mask_just_c = df_cuali['Estado Cualitativa'].str.startswith('No aplica - ', na=False)
+            mask_just_q = df_cuanti['Estado Cuantitativa'].str.startswith('No aplica - ', na=False)
+            just_c, just_q = int(mask_just_c.sum()), int(mask_just_q.sum())
+            _est_just = pd.concat([df_cuali.loc[mask_just_c, 'Estado Cualitativa'],
+                                   df_cuanti.loc[mask_just_q, 'Estado Cuantitativa']])
+            just_ipho  = int(_est_just.str.endswith('(IPHO)').sum())
+            just_cuali = int(_est_just.str.endswith('(cualitativa)').sum())
+            just_vig   = len(_est_just) - just_ipho - just_cuali
 
             # (rc_fuera_t1 / rq_fuera_t1 / rt_total_t1 se calculan más abajo,
             #  tras pend_t1, con scope exacto de IDs de df_filtrado)
@@ -1511,17 +1518,16 @@ try:
                 rt_t1     = int(df_filtrado[mask_real_c.reindex(df_filtrado.index, fill_value=False)][id_col_p].nunique())
                 pend_cuali_t1 = pend_cuanti_t1 = None
                 # Plaguicidas se cuenta por CT: un CT con algo realizado ya no resta como justificado
-                ipho_t1 = len(set(df_cuali.loc[mask_ipho_c, id_col_p]) - set(df_cuali.loc[mask_real_c, id_col_p]))
+                just_t1 = len(set(df_cuali.loc[mask_just_c, id_col_p]) - set(df_cuali.loc[mask_real_c, id_col_p]))
             else:
                 # Denominadores = filas de df_filtrado por tipo (misma fuente que la tabla)
                 pt_t1          = cuali_count + cuanti_count
                 rt_t1          = rc_prog_t1 + rq_prog_t1
-                pend_cuali_t1  = cuali_count - rc_prog_t1 - ipho_c
-                pend_cuanti_t1 = cuanti_count - rq_prog_t1 - ipho_q
-                ipho_t1        = ipho_c + ipho_q
+                pend_cuali_t1  = cuali_count - rc_prog_t1 - just_c
+                pend_cuanti_t1 = cuanti_count - rq_prog_t1 - just_q
+                just_t1        = just_c + just_q
 
-            pct_t1  = round(rt_t1 / pt_t1 * 100, 1) if pt_t1 > 0 else 0
-            pend_t1 = pt_t1 - rt_t1 - ipho_t1
+            pend_t1 = pt_t1 - rt_t1 - just_t1
 
             no_aplica_c  = int((df_cuali['Estado Cualitativa']  == 'No aplica').sum())
             no_aplica_q  = int((df_cuanti['Estado Cuantitativa'] == 'No aplica').sum())
@@ -1529,8 +1535,12 @@ try:
             solo_vs_c    = int((df_cuali['Estado Cualitativa']  == 'Sólo VS - sin eval ambiental').sum())
             solo_vs_q    = int((df_cuanti['Estado Cuantitativa'] == 'Sólo VS - sin eval ambiental').sum())
             solo_vs_t1   = solo_vs_c + solo_vs_q
-            pt_ajust_t1  = pt_t1 - no_aplica_t1 - ipho_t1
-            pct_ajust_t1 = round(rt_t1 / pt_ajust_t1 * 100, 1) if pt_ajust_t1 > 0 else 0
+            # % Avance sobre lo exigible: lo justificado por Anexo 14 sale del denominador. Así el
+            # avance no depende de si se miran o no los CT no vigentes (todos sus pendientes son
+            # código 3 / 5). Sobre todo lo programado queda como referencia.
+            pt_exig_t1   = pt_t1 - no_aplica_t1 - just_t1
+            pct_t1       = round(rt_t1 / pt_exig_t1 * 100, 1) if pt_exig_t1 > 0 else 0
+            pct_bruto_t1 = round(rt_t1 / pt_t1 * 100, 1) if pt_t1 > 0 else 0
 
                 # Fuera del programa: usa df_fuera_prog pre-calculado antes de los tabs
             rc_fuera_t1 = int(df_fuera_prog['Estado Cualitativa'].isin(ESTADOS_FUERA).sum()) if not df_fuera_prog.empty and 'Estado Cualitativa' in df_fuera_prog.columns else 0
@@ -1548,7 +1558,8 @@ try:
                 st.metric("Cuanti. del programa",      f"{rq_prog_t1:,}", f"de {cuanti_count:,} programadas")
                 if rq_fuera_t1 > 0:
                     st.metric("Cuanti. fuera del programa", f"{rq_fuera_t1:,}")
-            a4.metric("% Avance", f"{pct_t1}%")
+            a4.metric("% Avance", f"{pct_t1}%",
+                      help="Realizadas del programa ÷ (programadas − justificadas por Anexo 14: códigos 3, 4 y 5).")
 
             # El seguimiento trae una fila por CT y agente, y una misma IPHO se abre en varios
             # agentes (metales, plaguicidas): se cuenta una vez por CT, fecha y fuente.
@@ -1564,39 +1575,43 @@ try:
                                "seguimiento. Cada IPHO cuenta una vez, aunque abarque varios agentes.")
                 i2.metric("IPHO que justifican programadas",
                           f"{len(_con_ipho[_justifica].drop_duplicates(_doc_ipho)):,}",
-                          f"{ipho_t1:,} evaluaciones",
+                          f"{just_ipho:,} evaluaciones",
                           help="IPHO de ausencia o CT caduco que descartan evaluaciones programadas. "
                                "No incluye el código 12, que sigue pendiente.")
 
             st.progress(pct_t1 / 100)
             _extras = []
-            if no_aplica_t1 + ipho_t1 > 0:
-                _extras.append(f"Ajustado (excl. {no_aplica_t1 + ipho_t1:,} 'No aplica'): **{pct_ajust_t1}%**")
+            if just_t1 + no_aplica_t1 > 0:
+                _extras.append(f"Sobre todo lo programado, sin descontar justificadas: **{pct_bruto_t1}%**")
             if solo_vs_t1 > 0:
                 _extras.append(f"Sólo VS sin eval ambiental: **{solo_vs_t1:,}**")
             if _extras:
                 st.caption("  |  ".join(_extras))
 
             # Cálculo a la vista: programadas − realizadas = sin realizar;
-            # sin realizar − justificadas por IPHO = lo que de verdad queda por ejecutar.
+            # sin realizar − justificadas (Anexo 14) = lo que de verdad queda por ejecutar.
             st.markdown("##### 📌 Trabajo pendiente")
             b1, b2, b3, b4, b5 = st.columns(5)
+            _ayuda_just = ("Desviación justificada según el Anexo 14 (Tabla N°1): empresa o CT no vigente "
+                           "(códigos 3 y 5), IPHO de ausencia o CT caduco, o cualitativa de sílice con "
+                           "ausencia (código 4). Ya no hay que ejecutarlas.")
             if pend_cuali_t1 is None:   # Plaguicidas se cuenta por CT, sin separar por tipo
                 b1.metric("Cuali. sin realizar", "—")
                 b2.metric("Cuanti. sin realizar", "—")
-                b3.metric("Justificadas por IPHO", f"{ipho_t1:,}")
+                b3.metric("Justificadas (Anexo 14)", f"{just_t1:,}", help=_ayuda_just)
                 b4.metric("Quedan por ejecutar", f"{pend_t1:,}")
             else:
                 b1.metric("Cuali. sin realizar", f"{cuali_count - rc_prog_t1:,}",
                           f"{cuali_count:,} − {rc_prog_t1:,} realizadas", delta_color="off")
                 b2.metric("Cuanti. sin realizar", f"{cuanti_count - rq_prog_t1:,}",
                           f"{cuanti_count:,} − {rq_prog_t1:,} realizadas", delta_color="off")
-                b3.metric("Justificadas por IPHO", f"{ipho_t1:,}",
-                          f"{ipho_c:,} cuali. · {ipho_q:,} cuanti.", delta_color="off",
-                          help="Una IPHO de ausencia o CT caduco descarta la evaluación: ya no hay que ejecutarla.")
+                _por = [f"{n:,} {t}" for n, t in ((just_ipho, 'IPHO'), (just_vig, 'no vigentes'),
+                                                   (just_cuali, 'cualitativa')) if n]
+                b3.metric("Justificadas (Anexo 14)", f"{just_t1:,}",
+                          " · ".join(_por) or None, delta_color="off", help=_ayuda_just)
                 b4.metric("Quedan por ejecutar", f"{pend_t1:,}",
                           f"{pend_cuali_t1:,} cuali. · {pend_cuanti_t1:,} cuanti.", delta_color="off",
-                          help="Sin realizar menos las justificadas por IPHO.")
+                          help="Sin realizar menos las justificadas (Anexo 14).")
             b5.metric("Atrasadas", f"{pa_t1:,}", f"{pa_c:,} cuali. · {pa_q:,} cuanti.", delta_color="off",
                       help="Parte de lo que queda por ejecutar con la fecha programada ya vencida.")
             st.markdown("---")
