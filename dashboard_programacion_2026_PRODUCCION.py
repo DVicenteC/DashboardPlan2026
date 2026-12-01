@@ -1454,11 +1454,13 @@ try:
     st.markdown("---")
 
     # ── Preparación de datos compartidos entre tabs ──────────────────────────
-    ESTADOS_FUERA = {'Realizada - fuera de programa'}
+    # 'Realizada - no programada': la fila está programada, pero para otra evaluación (p. ej. sólo la
+    # cuantitativa o sólo vigilancia de salud). Para el avance cuenta igual que fuera de programa.
+    ESTADOS_FUERA = {'Realizada - fuera de programa', 'Realizada - no programada'}
     _id_col_tab   = 'Identificador único (ID) centro de trabajo (CT)'
 
     # Evaluaciones fuera del programa: usa df_seg (ya filtrado por sidebar)
-    # Incluye tanto el label 'Realizada - fuera de programa' como filas con Es_Programado='No'
+    # Incluye las etiquetas de ESTADOS_FUERA y las filas con Es_Programado='No'
     if not df_seg.empty:
         _mask_fuera = (
             df_seg.get('Estado Cualitativa', pd.Series(dtype=str)).isin(ESTADOS_FUERA) |
@@ -1529,8 +1531,9 @@ try:
 
             pend_t1 = pt_t1 - rt_t1 - just_t1
 
-            no_aplica_c  = int((df_cuali['Estado Cualitativa']  == 'No aplica').sum())
-            no_aplica_q  = int((df_cuanti['Estado Cuantitativa'] == 'No aplica').sum())
+            # 'No programada' (antes 'No aplica'): se aceptan ambas mientras la hoja trae la etiqueta antigua
+            no_aplica_c  = int(df_cuali['Estado Cualitativa'].isin(['No aplica', 'No programada']).sum())
+            no_aplica_q  = int(df_cuanti['Estado Cuantitativa'].isin(['No aplica', 'No programada']).sum())
             no_aplica_t1 = no_aplica_c + no_aplica_q
             solo_vs_c    = int((df_cuali['Estado Cualitativa']  == 'Sólo VS - sin eval ambiental').sum())
             solo_vs_q    = int((df_cuanti['Estado Cuantitativa'] == 'Sólo VS - sin eval ambiental').sum())
