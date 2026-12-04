@@ -460,8 +460,9 @@ def preparar_df_maestro(df_eventos, df_seg_raw):
         'Es_Programado',
         'EP_Hipoacusia', 'EP_Silicosis', 'EP_Metales', 'EP_Plaguicidas', 'EP_Total',
         'Gerencia Nacional', 'Gerencia', 'Holding',
-        'IPHO - Resultado', 'IPHO - Fecha', 'IPHO - Fuente', 'IPHO - Detalle',
+        'IPHO - Resultado', 'IPHO - Fecha', 'IPHO - Fuente', 'IPHO - Detalle', 'IPHO - Estado Documento',
         'Fuente Evaluación Cualitativa', 'Origen Observación',
+        'Estado Documento Cualitativa', 'Estado Documento Cuantitativa',
     ]
     df_prog = df_eventos.copy()
 
@@ -594,6 +595,16 @@ def aplicar_filtros(df, anexo_suseso, protocolo, region, tipo, mes, faena_codelc
             df_filtrado = df_filtrado[df_filtrado[col_faena] == faena_codelco].copy()
     
     return df_filtrado
+
+# Documento que respalda cada evaluación (columnas 'Estado Documento …' del seguimiento): es oficial
+# si está subido en ISTProd o aprobado en SIGECO; queda en trámite si aún falta visación o firma
+# de la empresa, o si ISTProd registra la actividad sin documento.
+DOC_EN_TRAMITE = ('Completado', 'Enviado a firma', 'Sin documento')
+
+
+def doc_en_tramite(serie):
+    return serie.fillna('').astype(str).str.contains('|'.join(DOC_EN_TRAMITE), regex=True)
+
 
 def es_protocolo_plaguicidas(protocolo):
     """Verifica si el protocolo es de plaguicidas"""
@@ -917,7 +928,7 @@ def mostrar_resumen_detallado(df_filtrado, protocolo_seleccionado, seccion='tab1
             st.warning("No hay centros de trabajo válidos para mostrar")
             return
         
-        df_agrupado = df_valid.groupby('Identificador único (ID) centro de trabajo (CT)').agg({
+        agregados = {
             'fecha': 'first',
             'tipo': 'first',
             'Nombre empleador': 'first',
@@ -929,14 +940,20 @@ def mostrar_resumen_detallado(df_filtrado, protocolo_seleccionado, seccion='tab1
             'AnexoSUSESO': 'first',
             'Gerencia Nacional': 'first',
             'Faena Marítimo - Portuaria': 'first'
-        }).reset_index()
-        
+        }
+        nombres = ['ID Centro de Trabajo', 'Fecha', 'Tipo', 'Nombre empleador',
+                   'Sucursal', 'Protocolo', 'Región', 'Comuna', 'Agentes Evaluados',
+                   'Anexo SUSESO', 'Gerente', 'Marítimo Portuario']
+        # El informe cualitativo de plaguicidas es uno por CT: su documento también
+        if 'Estado Documento Cualitativa' in df_valid.columns and df_valid['Estado Documento Cualitativa'].notna().any():
+            agregados['Estado Documento Cualitativa'] = lambda x: ' | '.join(sorted(set(x.dropna().astype(str))))
+            nombres.append('Estado documento')
+        df_agrupado = df_valid.groupby('Identificador único (ID) centro de trabajo (CT)').agg(agregados).reset_index()
+
         df_agrupado['fecha'] = pd.to_datetime(df_agrupado['fecha'], dayfirst=True).dt.strftime('%d-%m-%Y')
         df_agrupado['Cantidad Agentes'] = df_agrupado['Agente'].apply(lambda x: len(x.split(', ')) if x else 0)
-        
-        df_agrupado.columns = ['ID Centro de Trabajo', 'Fecha', 'Tipo', 'Nombre empleador', 
-                               'Sucursal', 'Protocolo', 'Región', 'Comuna', 'Agentes Evaluados', 
-                               'Anexo SUSESO', 'Gerente', 'Marítimo Portuario', 'Cantidad Agentes']
+
+        df_agrupado.columns = nombres + ['Cantidad Agentes']
         
         st.dataframe(df_agrupado, use_container_width=True, height=400, hide_index=True)
         
@@ -988,10 +1005,17 @@ def mostrar_resumen_detallado(df_filtrado, protocolo_seleccionado, seccion='tab1
                 columnas_detalle.append(src)
                 nombres_columnas.append(dst)
 
+        # Estado del documento de ESTA evaluación: el de la cualitativa o el de la cuantitativa según su tipo
+        if {'Estado Documento Cualitativa', 'Estado Documento Cuantitativa'} <= set(df_filtrado.columns):
+            df_filtrado = df_filtrado.assign(_doc=df_filtrado['Estado Documento Cualitativa'].where(
+                df_filtrado['tipo'] == 'Cualitativa', df_filtrado['Estado Documento Cuantitativa']))
+
         # SIGECO / IPHO: sólo si el seguimiento ya las trae con datos
-        for src, dst in {'Fuente Evaluación Cualitativa': 'Fuente Cuali.',
+        for src, dst in {'_doc':                          'Estado documento',
+                         'Fuente Evaluación Cualitativa': 'Fuente Cuali.',
                          'IPHO - Resultado':              'Resultado IPHO',
                          'IPHO - Fecha':                  'Fecha IPHO',
+                         'IPHO - Estado Documento':       'Estado doc. IPHO',
                          'Origen Observación':            'Origen Observación'}.items():
             if src in df_filtrado.columns and df_filtrado[src].notna().any():
                 columnas_detalle.append(src)
@@ -1113,7 +1137,9 @@ def mostrar_sigeco_ipho(df_seg):
                 'Estado Cualitativa': 'Estado Cuali.', 'Estado Cuantitativa': 'Estado Cuanti.',
                 'Observaciones': 'Código Anexo 14', 'IPHO - Resultado': 'Resultado IPHO',
                 'IPHO - Fecha': 'Fecha IPHO', 'IPHO - Fuente': 'Fuente IPHO', 'IPHO - Detalle': 'Detalle IPHO',
+                'IPHO - Estado Documento': 'Estado doc. IPHO',
                 c_fuente: 'Fuente Cuali.', 'Fecha de Evaluación Cualitativa 2026': 'Fecha real Cuali.',
+                'Estado Documento Cualitativa': 'Estado doc. cuali.',
                 c_origen: 'Origen Observación'}
     tabla = (df.loc[vistas[vista], [c for c in columnas if c in df.columns]]
                .sort_values('IPHO - Fecha', ascending=False, na_position='last')
@@ -1505,6 +1531,17 @@ try:
             just_cuali = int(_est_just.str.endswith('(cualitativa)').sum())
             just_vig   = len(_est_just) - just_ipho - just_cuali
 
+            # ── Documento en trámite: lo realizado o justificado que aún no es oficial
+            # (SIGECO sin visar o enviado a firma; ISTProd sin documento).
+            _hay_doc = {'Estado Documento Cualitativa', 'Estado Documento Cuantitativa',
+                        'IPHO - Estado Documento'} <= set(df_filtrado.columns)
+            if _hay_doc:
+                tram_real = int(doc_en_tramite(df_cuali.loc[mask_real_c, 'Estado Documento Cualitativa']).sum()
+                                + doc_en_tramite(df_cuanti.loc[mask_real_q, 'Estado Documento Cuantitativa']).sum())
+                tram_just = int(doc_en_tramite(pd.concat([
+                    df_cuali.loc[df_cuali['Estado Cualitativa'].str.endswith('(IPHO)', na=False), 'IPHO - Estado Documento'],
+                    df_cuanti.loc[df_cuanti['Estado Cuantitativa'].str.endswith('(IPHO)', na=False), 'IPHO - Estado Documento']])).sum())
+
             # (rc_fuera_t1 / rq_fuera_t1 / rt_total_t1 se calculan más abajo,
             #  tras pend_t1, con scope exacto de IDs de df_filtrado)
 
@@ -1590,6 +1627,10 @@ try:
                 _extras.append(f"Sólo VS sin eval ambiental: **{solo_vs_t1:,}**")
             if _extras:
                 st.caption("  |  ".join(_extras))
+            if _hay_doc and (df_filtrado['Estado Documento Cualitativa'].notna().any()
+                             or df_filtrado['Estado Documento Cuantitativa'].notna().any()):
+                st.caption(f"📄 Con documento en trámite (SIGECO sin visar o enviado a firma, o ISTProd sin documento): "
+                           f"**{tram_real:,}** realizadas del programa · **{tram_just:,}** justificadas por IPHO")
 
             # Cálculo a la vista: programadas − realizadas = sin realizar;
             # sin realizar − justificadas (Anexo 14) = lo que de verdad queda por ejecutar.
@@ -1702,6 +1743,8 @@ try:
                 ('Estado Cuantitativa',              'Estado Cuanti.'),
                 (col_fq_fp,                          'Fecha real Cuanti.'),
                 ('Fuente Evaluación Cualitativa',    'Fuente Cuali.'),
+                ('Estado Documento Cualitativa',     'Estado doc. cuali.'),
+                ('Estado Documento Cuantitativa',    'Estado doc. cuanti.'),
             ]
             _src_cols  = [s for s, _ in _col_map if s in df_fp.columns]
             _disp_cols = [d for s, d in _col_map if s in df_fp.columns]
